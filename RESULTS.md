@@ -84,6 +84,51 @@ batching), not a law of physics — batching all picked tiles into one
 forward pass instead of N separate calls would likely close most of this
 gap, and is now a clear next step rather than an assumption.
 
+### Follow-up: does batching the tile calls fix it?
+
+Tried it. `src/benchmark_speed.py` now also times a batched variant — all
+picked tiles go through the underlying model as one stacked forward pass
+instead of N separate calls, bypassing SAHI's one-image-at-a-time API:
+
+| method | mean time | detections found |
+|---|---|---|
+| full image (1 call) | 0.48s | 3 |
+| budget tiling, sequential (2 calls) | 6.77s | 3 |
+| **budget tiling, batched (1 call, 2 tiles)** | **1.67s** | 2 |
+| exhaustive tiling, sequential (24 calls) | 14.79s | 3 |
+| exhaustive tiling, batched (1 call, 24 tiles) | 43.51s | 2 |
+
+(Run-to-run variance on this machine is large — full image measured 0.98s
+in the first pass and 0.48s here, same code, same frame. Treat these as
+directional, not precise, until benchmarked on a quiet/dedicated machine.)
+
+**Mixed result, and worth being exact about both halves:**
+- Batching the picked tiles *is* real: ~4x faster than calling them one at
+  a time (6.77s → 1.67s). That part of the hypothesis was right.
+- It still doesn't beat full image (1.67s vs 0.48s) on this one frame.
+- It does *not* scale to checking everything — batching all 24 tiles into
+  one call was *slower* than 24 sequential calls (43.51s vs 14.79s). Our
+  CPU doesn't parallelize across a batch the way a GPU would, so stacking
+  many tiles into one tensor just adds memory/padding overhead without a
+  compute win. Batching only makes sense for a small, budget-limited
+  number of tiles — which is exactly the RL use case, not the exhaustive
+  one, so this isn't a dead end for the project, just a correction to
+  "batch everything."
+
+**Found something else while checking this, worth flagging on its own:**
+the batched/direct-model path found 2 detections on the budget tiles where
+the SAHI-based path (used everywhere else in this project, including to
+build every oracle CSV) found 3. Traced it: SAHI reported *two* near-
+identical-confidence boxes on the same tile (0.273 and 0.273) where the
+direct model call found one. That's almost certainly a duplicate, not a
+missed detection — consistent with the tile-seam duplicate caveat already
+flagged earlier in this doc (the 512px/640px sliced configs finding 4 vs.
+full image's 3). **This means some of the "3 detections" counts used
+throughout this project's real-data results may include one inflated
+duplicate from SAHI's own tiling behavior**, not 3 genuinely distinct
+targets. Worth a dedicated duplicate-check pass before trusting any of
+these detection counts as exact — flagged in next steps.
+
 ### Real RL experiment: budgeted tile selection
 
 Same setup as the single-image RL experiment below, but on the real frame
@@ -232,34 +277,43 @@ confidence-score idea discussed next), not another color-based metric.
   color/texture stats
 - The tiling-helps-accuracy story is weaker on real data than it looked on
   the placeholder data, because the real model is already good
-- **New, important correction: measured in real seconds (not "tiles
-  checked"), full-image detection actually beat both tiling approaches on
-  this frame (0.98s vs. 2.86s for budget tiling, same 3 detections either
-  way)** — the speed pitch we were leaning on also doesn't hold up yet,
-  as currently implemented. The fixed per-call overhead of separate tile
-  detections currently outweighs the benefit of smaller crops. This isn't
-  a dead end — batching tile checks into one forward pass instead of
-  running them one at a time is the obvious fix and hasn't been tried — but
-  it means neither the accuracy case nor the speed case for tiling/RL is
-  proven yet on real data. That's the honest state of the project tonight.
+- **Measured in real seconds (not "tiles checked"), full-image detection
+  beats budget tiling even checked one at a time (0.98s vs. 2.86s), same
+  detections either way** — the speed pitch doesn't hold up as originally
+  built
+- **Tried the obvious fix (batching tile calls into one forward pass):
+  it's real — ~4x faster than checking tiles one at a time — but still
+  doesn't beat full image on this frame (1.67s vs. 0.48s), and it doesn't
+  scale to checking everything (batching all 24 tiles was slower than
+  checking them one at a time, since our CPU doesn't parallelize a batch
+  the way a GPU would).** So: neither the accuracy case nor the speed case
+  for tiling/RL is proven yet on real data, even after trying the first
+  fix. That's the honest state of the project tonight.
+- **Bonus finding while debugging that:** SAHI (the library used for every
+  tiled detection count in this project) appears to double-count at least
+  one detection on this frame — two near-identical-confidence boxes on the
+  same tile where a direct model call found one. Some of our "3 detections"
+  numbers may actually be "2 real + 1 duplicate," worth checking before
+  trusting exact counts.
 
 ### Real-data experiments still to run
 
-1. **Batch tile inference instead of one-call-per-tile.** The speed
-   benchmark above found budget tiling slower than full-image detection
-   specifically because of per-call fixed overhead (separate image writes,
-   separate model calls) — not because smaller crops are inherently slower
-   to process. Running all of the agent's picked tiles through the model in
-   a single batched forward pass should close most of that gap, and until
-   it's tried, "RL saves real time" is unproven, not disproven.
-2. **More real frames, more variety — from actual new flights, not just
+1. **Investigate the SAHI duplicate-detection finding** — confirm whether
+   the "2 boxes, nearly identical confidence, same tile" pattern found
+   during the batching test is a systematic SAHI behavior (would mean some
+   past detection counts in this doc are inflated by 1) or a one-off.
+2. **If pursuing tiling/RL further, pair batching with a smarter budget**
+   (e.g. only batch when checking fewer tiles than some threshold, fall
+   back to full image otherwise) — batching helped but didn't flip the
+   verdict on its own, and exhaustive-style batching actively hurt.
+4. **More real frames, more variety — from actual new flights, not just
    synthetic augmentation of the same one.** The leave-one-scene-out result
    above used synthetic brightness/rotation/flip variants to stretch 4 real
    frames into a real test, but all 20 frames still come from one flight
    pass over one field. Real frames from different flights/fields/lighting
    would be a stronger test than any amount of synthetic variety on the same
    source footage.
-3. **Detector-grounded tile features (a cheap low-res YOLO confidence pass
+5. **Detector-grounded tile features (a cheap low-res YOLO confidence pass
    per tile) instead of any hand-built color/edge/anomaly stat.** The
    anomaly-feature result above is a real improvement (47% → 59%) but it's
    still fundamentally a color/texture heuristic, and `frame_single_tent`
@@ -272,10 +326,10 @@ confidence-score idea discussed next), not another color-based metric.
    also be inherently more color-robust than our anomaly score, since it
    comes from a model trained on real tent variety, not a hand-picked
    statistic.
-4. **NMS merging across tile boundaries**, now with real duplicate evidence
+6. **NMS merging across tile boundaries**, now with real duplicate evidence
    (the 512px/640px configs found 4 vs. full image's 3 — likely one
    duplicate, not a new target).
-5. **Real ground truth labels for these frames** (not just the model's own
+7. **Real ground truth labels for these frames** (not just the model's own
    detections) to measure actual recall, not just "detections per the same
    model we're testing" — right now the oracle and the thing being judged
    are the same model, which is useful for proving the RL mechanism but not
