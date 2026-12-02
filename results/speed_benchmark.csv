@@ -1,0 +1,5 @@
+method,mean_sec,std_sec,detector_calls,detections
+full image (1 call),0.975849742,0.5109965359389776,1,3.0
+budget tiling (2 tiles),2.8564384669999954,0.9009125521681977,2,3.0
+exhaustive tiling (24 tiles),22.120329408400004,4.289397016384232,24,3.0
+"DQN agent thinking (2 picks, no YOLO)",0.023413924999994153,0.04332505370358223,0,

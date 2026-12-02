@@ -48,6 +48,42 @@ less depending on config, so tiling isn't obviously a win here on either
 axis for this one frame. Needs more frames to say anything definitive — see
 next steps.
 
+### Real wall-clock speed test: is the "2 tiles vs 24" speed claim actually true?
+
+Every speed claim up to this point was a proxy — "fewer tiles checked,"
+never actual measured seconds. `src/benchmark_speed.py` times the real
+thing, same loaded model, 5 repeated trials each for stability:
+
+| method | detector calls | mean time | detections found |
+|---|---|---|---|
+| full image (1 call) | 1 | **0.98s** | 3 |
+| budget tiling (2 tiles, the RL agent's picks) | 2 | **2.86s** | 3 |
+| exhaustive tiling (24 tiles) | 24 | 22.12s | 3 |
+| DQN agent's own decision cost (no YOLO) | 0 | 0.023s | — |
+
+**This is the opposite of what we assumed, and it's an important correction.**
+Checking only 2 tiles is 7.7x faster than checking all 24 — that part holds
+up. But it is **slower than just running full-image detection** (2.86s vs
+0.98s), and finds the exact same 3 detections either way. The reason:
+each detector call has fixed overhead (loading/writing the crop, model
+warm-up, its own NMS pass) that doesn't shrink proportionally with a
+smaller crop — so 2 separate calls cost more in overhead than 1 call on
+the whole image, even though each individual call processes far fewer
+pixels. "Fewer tiles" was never the same claim as "fewer seconds," and we
+had been treating them as interchangeable.
+
+**What this means, honestly:** on this frame, with this implementation,
+*full-image detection beats both tiling approaches on speed, and matches
+them on accuracy.* The RL mechanism itself still works exactly as
+documented (it picks the right 2 tiles out of 24, reliably) — but "is RL
+worth deploying" and "does the tile-selection agent pick good tiles" are
+two different questions, and this result answers the first one, not the
+second, with a genuine "not as currently built." The fixed per-call
+overhead is an implementation detail (separate temp-file writes, no
+batching), not a law of physics — batching all picked tiles into one
+forward pass instead of N separate calls would likely close most of this
+gap, and is now a clear next step rather than an assumption.
+
 ### Real RL experiment: budgeted tile selection
 
 Same setup as the single-image RL experiment below, but on the real frame
@@ -195,19 +231,35 @@ confidence-score idea discussed next), not another color-based metric.
   features from the actual trained detector (next step), not just better
   color/texture stats
 - The tiling-helps-accuracy story is weaker on real data than it looked on
-  the placeholder data, because the real model is already good; the
-  stronger pitch is still the speed/compute one
+  the placeholder data, because the real model is already good
+- **New, important correction: measured in real seconds (not "tiles
+  checked"), full-image detection actually beat both tiling approaches on
+  this frame (0.98s vs. 2.86s for budget tiling, same 3 detections either
+  way)** — the speed pitch we were leaning on also doesn't hold up yet,
+  as currently implemented. The fixed per-call overhead of separate tile
+  detections currently outweighs the benefit of smaller crops. This isn't
+  a dead end — batching tile checks into one forward pass instead of
+  running them one at a time is the obvious fix and hasn't been tried — but
+  it means neither the accuracy case nor the speed case for tiling/RL is
+  proven yet on real data. That's the honest state of the project tonight.
 
 ### Real-data experiments still to run
 
-1. **More real frames, more variety — from actual new flights, not just
+1. **Batch tile inference instead of one-call-per-tile.** The speed
+   benchmark above found budget tiling slower than full-image detection
+   specifically because of per-call fixed overhead (separate image writes,
+   separate model calls) — not because smaller crops are inherently slower
+   to process. Running all of the agent's picked tiles through the model in
+   a single batched forward pass should close most of that gap, and until
+   it's tried, "RL saves real time" is unproven, not disproven.
+2. **More real frames, more variety — from actual new flights, not just
    synthetic augmentation of the same one.** The leave-one-scene-out result
    above used synthetic brightness/rotation/flip variants to stretch 4 real
    frames into a real test, but all 20 frames still come from one flight
    pass over one field. Real frames from different flights/fields/lighting
    would be a stronger test than any amount of synthetic variety on the same
    source footage.
-2. **Detector-grounded tile features (a cheap low-res YOLO confidence pass
+3. **Detector-grounded tile features (a cheap low-res YOLO confidence pass
    per tile) instead of any hand-built color/edge/anomaly stat.** The
    anomaly-feature result above is a real improvement (47% → 59%) but it's
    still fundamentally a color/texture heuristic, and `frame_single_tent`
@@ -220,10 +272,10 @@ confidence-score idea discussed next), not another color-based metric.
    also be inherently more color-robust than our anomaly score, since it
    comes from a model trained on real tent variety, not a hand-picked
    statistic.
-3. **NMS merging across tile boundaries**, now with real duplicate evidence
+4. **NMS merging across tile boundaries**, now with real duplicate evidence
    (the 512px/640px configs found 4 vs. full image's 3 — likely one
    duplicate, not a new target).
-4. **Real ground truth labels for these frames** (not just the model's own
+5. **Real ground truth labels for these frames** (not just the model's own
    detections) to measure actual recall, not just "detections per the same
    model we're testing" — right now the oracle and the thing being judged
    are the same model, which is useful for proving the RL mechanism but not
@@ -242,6 +294,11 @@ source .venv/bin/activate
 python src/tiled_inference.py --image data/real/tent_mannequin_multi.jpg \
     --model models/forge_yolo11n_v19_best.pt --out results/baseline_real.csv --save-vis
 python src/make_plots.py --csv results/baseline_real.csv --out results/plots_real
+
+# real wall-clock speed test (full image vs budget tiling vs exhaustive tiling)
+python src/benchmark_speed.py --image data/real/tent_mannequin_multi.jpg \
+    --model models/forge_yolo11n_v19_best.pt --oracle results/tile_oracle_real.csv \
+    --budget 2 --repeats 5
 
 # single-image RL
 python src/build_oracle.py --image data/real/tent_mannequin_multi.jpg --tile-size 320 \
