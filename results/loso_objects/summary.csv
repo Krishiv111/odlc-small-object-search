@@ -1,0 +1,5 @@
+method,mean_pct,min_pct,max_pct,seeds
+raw features + RL,36.666666666666664,20.0,55.0,3.0
+anomaly features + RL,60.0,50.0,65.0,3.0
+random tiles,29.5,,,
+"anomaly sort, no RL",25.0,,,

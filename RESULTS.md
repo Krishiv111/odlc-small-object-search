@@ -57,6 +57,56 @@ Two further corrections:
   low-confidence "mannequins" that look like that tarp's straps. Whether the
   tarp counts as a target needs someone who was at the field.
 
+### Generalization, take 4: rescored on whole objects, 3 seeds each
+
+The fix: `build_oracle_multi.py` now runs the model on raw tile pixels (no
+temp JPEG), maps every box to full-image coordinates, and merges boxes that
+are pieces of one target (neighboring tiles, at least one touching the shared
+grid line, overlapping along it; or overlapping boxes inside one tile).
+`rl_env_multi.py` pays out only for objects not already found this episode,
+and oracle-best is now the most distinct objects any 5 tiles can cover.
+Across the 20 frames, **31 box pieces become 20 objects** (one tent per
+frame, plus one extra box near the tarp straps in `frame_multi_bright`;
+`frame_single_tent_rot` has none).
+
+Single DQN runs turned out to be too noisy to compare feature sets, so each
+leave-one-scene-out run was repeated with seeds 0, 1, 2 (budget 5, 500
+episodes). Held-out totals, 20 objects possible:
+
+| Method | Mean % of oracle-best | Range over seeds |
+|---|---|---|
+| anomaly features + RL | **60%** | 50 - 65% |
+| raw color features + RL | 37% | 20 - 55% |
+| random tiles | 30% | - |
+| anomaly sort, no RL | 25% | - |
+
+Per held-out scene (found / possible), seeds 0 / 1 / 2:
+
+| Scene | anomaly + RL | raw + RL |
+|---|---|---|
+| frame_multi | 5/6, 5/6, 5/6 | 5/6, 3/6, 5/6 |
+| frame_mannequin_tent | 4/5, 4/5, 3/5 | 4/5, 0/5, 0/5 |
+| frame_single_tent | **0/4, 0/4, 0/4** | 1/4, 0/4, 0/4 |
+| frame_tent_closeup | 1/5, 4/5, 5/5 | 1/5, 1/5, 2/5 |
+
+**What changed vs. the old numbers:**
+- The anomaly + RL result survives the honest reward: 60% now vs. 59% before,
+  and every seed beats both random and the no-RL sort. The margin over random
+  shrank (2x instead of almost 3x) because random looks better once each frame
+  has one object instead of 2-3 pieces.
+- The old raw-features "47%" was a lucky single run. Over 3 seeds raw color
+  features are not reliably better than random.
+- `frame_single_tent` is still unsolved and is now clearly worse than random
+  (0/4 on every seed where random averages about 1): the anomaly features
+  steer the agent away from that tent. That is the strongest argument yet for
+  detector-grounded tile features (item 5 below) over any hand-built stat.
+- Per-scene results still swing between seeds (tent_closeup 1/5 to 5/5), so
+  only the totals are worth quoting.
+
+Not yet redone with object counting: the single-image RL run and the speed
+benchmark (`tile_oracle_real.csv`). The speed benchmark's timings stand; its
+detection counts are pieces, see the correction above.
+
 ### Real baseline: does tiling still help?
 
 On `tent_mannequin_multi.jpg` (2 tents + 1 mannequin in frame):
@@ -341,10 +391,9 @@ confidence-score idea discussed next), not another color-based metric.
 
 ### Real-data experiments still to run
 
-1. **Investigate the SAHI duplicate-detection finding** — confirm whether
-   the "2 boxes, nearly identical confidence, same tile" pattern found
-   during the batching test is a systematic SAHI behavior (would mean some
-   past detection counts in this doc are inflated by 1) or a one-off.
+1. ~~Investigate the SAHI duplicate-detection finding~~ Done Dec 17: not
+   SAHI; the grid was splitting tents into counted pieces. Fixed, see
+   "Correction" and "take 4" at the top.
 2. **If pursuing tiling/RL further, pair batching with a smarter budget**
    (e.g. only batch when checking fewer tiles than some threshold, fall
    back to full image otherwise) — batching helped but didn't flip the
@@ -428,6 +477,19 @@ for base in frame_multi frame_mannequin_tent frame_single_tent frame_tent_closeu
 done
 python src/compare_feature_sets.py
 python src/plot_feature_comparison.py
+
+# SAHI / tile-piece diagnosis (Dec 17)
+python src/diagnose_sahi_duplicates.py
+
+# take 4: object-counted reward, 3 seeds per run (the oracle and anomaly
+# files above are now object-counted, so rebuild them first)
+mkdir -p results/loso_objects
+for f in raw anomaly; do for base in frame_multi frame_mannequin_tent frame_single_tent frame_tent_closeup; do for s in 0 1 2; do
+    oracle=results/tile_oracle_multi_real.csv; [ $f = anomaly ] && oracle=results/tile_oracle_multi_real_anomaly.csv
+    python src/train_rl_generalization.py --oracle $oracle --held-out-base $base --feature-set $f \
+        --seed $s --budget 5 --episodes 500 --out results/loso_objects/${f}_${base}_s${s}.csv
+done; done; done
+python src/compare_loso_seeds.py
 ```
 
 ---
