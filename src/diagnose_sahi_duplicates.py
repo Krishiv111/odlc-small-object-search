@@ -120,6 +120,26 @@ def main():
             print(f"  {name:15s} n={r[name + '_n']}  {r[name + '_boxes']}")
     print(f"\nSaved {args.out}")
 
+    print("\nTile detections in full-image coordinates vs. a full-image run:")
+    frag_rows = []
+    for image_id, path in REAL_BASE_IMAGES.items():
+        full = direct_boxes(model, cv2.imread(path))
+        print(f"\n{image_id}: full image -> {len(full)} boxes")
+        for name, conf, b in full:
+            print(f"  full      [{', '.join(str(round(v)) for v in b)}] {name}@{conf}")
+        for tile in build_grid(path, tile_size=320):
+            for name, conf, (x1, y1, x2, y2) in direct_boxes(model, crop(path, tile)):
+                edges = "".join(
+                    s for s, hit in [("L", x1 < 2), ("T", y1 < 2), ("R", x2 > tile.w - 2), ("B", y2 > tile.h - 2)] if hit
+                ) or "-"
+                box = [x1 + tile.x, y1 + tile.y, x2 + tile.x, y2 + tile.y]
+                print(f"  tile {tile.tile_id:2d}   [{', '.join(str(round(v)) for v in box)}] {name}@{conf} edge={edges}")
+                frag_rows.append({"image_id": image_id, "tile_id": tile.tile_id, "conf": conf,
+                                  "x1": box[0], "y1": box[1], "x2": box[2], "y2": box[3], "edges": edges})
+    frag_out = Path(args.out).with_name("tile_fragments_vs_full.csv")
+    pd.DataFrame(frag_rows).to_csv(frag_out, index=False)
+    print(f"\nSaved {frag_out}")
+
 
 if __name__ == "__main__":
     main()

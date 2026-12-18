@@ -14,6 +14,49 @@ because they're still the current result.
 detection overlay), each with real tents/mannequins at real altitude.
 Confidence threshold 0.25, CPU only.
 
+### Correction (Dec 17): detection counts below count tent *pieces*, not tents
+
+The "SAHI double-counts" finding further down was wrong about the cause, and
+chasing it turned up a bigger problem. Source: `src/diagnose_sahi_duplicates.py`,
+outputs in `results/sahi_duplicate_diagnosis.csv` and
+`results/tile_fragments_vs_full.csv`.
+
+**SAHI is innocent.** Running SAHI and a direct model call on all 96 tiles
+(4 frames x 24), each with and without saving the tile to a temp JPEG first,
+gives identical results whenever the input is the same. The one extra box
+(frame_multi, tile 11) appears only after the JPEG round-trip: compression
+nudges the model into two boxes that overlap by IoU 0.71, right on the edge of
+the default 0.7 NMS threshold. That box is a 19x5 px sliver, which leads to the
+real issue:
+
+**The non-overlapping 320px grid cuts the target tent, and every piece gets
+counted.** On all 4 frames, every tile detection touches a tile edge. Putting
+the boxes back into full-image coordinates:
+
+| Frame | Target tent found by tiling? | Pieces counted | Target tent found by full image? |
+|---|---|---|---|
+| frame_multi | yes | 3 (2 tiles + JPEG duplicate) | yes |
+| frame_mannequin_tent | yes | 2 | **no** |
+| frame_single_tent | yes | 2 (tile 4 + tile 5) | yes |
+| frame_tent_closeup | yes | 2 | yes |
+
+So the oracle's per-tile `num_detections` (the RL reward, and every count in
+the sections below) is roughly 2x the number of real objects. The RL agent was
+still rewarded for picking tiles that contain part of the tent, so "it learned
+where to look" holds up, but "found 3/3 detections" style numbers are inflated,
+and choosing both halves of one tent paid double.
+
+Two further corrections:
+- The speed benchmark's "same detections either way (3 vs 3)" on frame_multi was
+  a coincidence. Full image's 3 are three separate boxes; tiling's 3 are one
+  tent in three pieces.
+- Tiling found the target tent in 4/4 frames, the full-image run in 3/4 (it
+  missed the tent in frame_mannequin_tent that tiling caught). That revives a
+  small accuracy case for tiling. The full image's extra boxes are a large
+  blue tarp/canopy edge in the top-right corner (tent@0.91) and two
+  low-confidence "mannequins" that look like that tarp's straps. Whether the
+  tarp counts as a target needs someone who was at the field.
+
 ### Real baseline: does tiling still help?
 
 On `tent_mannequin_multi.jpg` (2 tents + 1 mannequin in frame):
