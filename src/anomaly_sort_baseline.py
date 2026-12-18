@@ -14,6 +14,8 @@ import argparse
 
 import pandas as pd
 
+from rl_env_multi import best_cover, objects_found
+
 
 def main():
     parser = argparse.ArgumentParser()
@@ -26,8 +28,12 @@ def main():
     rows = []
     for image_id, group in df.groupby("image_id"):
         top_tiles = group.sort_values("color_anomaly", ascending=False).head(args.budget)
-        found = float(top_tiles["num_detections"].sum())
-        oracle_best = float(group["num_detections"].nlargest(args.budget).sum())
+        if "object_ids" in group.columns:
+            found = float(objects_found(top_tiles))
+            oracle_best = float(best_cover(group, args.budget))
+        else:
+            found = float(top_tiles["num_detections"].sum())
+            oracle_best = float(group["num_detections"].nlargest(args.budget).sum())
         rows.append({"image_id": image_id, "anomaly_sort_found": found, "oracle_best": oracle_best})
         print(f"[{image_id}] anomaly-sort found {found:.0f} / oracle best {oracle_best:.0f}")
 

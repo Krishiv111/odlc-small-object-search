@@ -66,7 +66,15 @@ def main():
         "anomaly = color_anomaly + edge_anomaly (relative to this image's own "
         "background, no baked-in color assumption).",
     )
+    parser.add_argument("--seed", type=int, default=None)
     args = parser.parse_args()
+
+    if args.seed is not None:
+        import torch
+
+        random.seed(args.seed)
+        np.random.seed(args.seed)
+        torch.manual_seed(args.seed)
 
     feature_cols = ANOMALY_FEATURE_COLS if args.feature_set == "anomaly" else RAW_FEATURE_COLS
     env = MultiTileSearchEnv(args.oracle, budget=args.budget, feature_cols=feature_cols)
